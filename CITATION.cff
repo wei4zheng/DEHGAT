@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the associated study and this repository."
+title: "DEHGAT: A Dynamic Edge-Enhanced Heterogeneous Graph Attention Network with Multi-granularity Semi-Supervised Learning for E-Payment Fraud Detection"
+type: software
+authors:
+  - name: "Research Team"
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/wei4zheng/DEHGAT"

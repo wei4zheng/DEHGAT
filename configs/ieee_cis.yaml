@@ -1,0 +1,63 @@
+seed: 717
+device: auto
+output_dir: results/ieee_cis
+
+dataset:
+  name: ieee_cis
+  raw_dir: data/raw/ieee_cis
+  processed_dir: data/processed/ieee_cis
+  train_ratio: 0.60
+  validation_ratio: 0.20
+  test_ratio: 0.20
+  label_rates: [0.01, 0.05, 0.10, 0.20, 1.00]
+  proxy_fields:
+    card: [card1, card2, card3, card4, card5, card6]
+    address: [addr1, addr2]
+    email: [P_emaildomain, R_emaildomain]
+    device: [DeviceType, DeviceInfo]
+    product: [ProductCD]
+  transaction_id_column: TransactionID
+  time_column: TransactionDT
+  label_column: isFraud
+  amount_column: TransactionAmt
+  history_window_seconds: 2592000
+  recent_neighbors_per_proxy: 12
+  max_proxy_nodes_per_transaction: 16
+
+model:
+  hidden_dim: 128
+  num_layers: 2
+  num_heads: 4
+  time_frequencies: 8
+  edge_attr_dim: 4
+  dropout: 0.30
+  negative_slope: 0.20
+  classifier_dropout: 0.20
+
+semi_supervised:
+  warmup_epochs: 10
+  pseudo_label_threshold: 0.95
+  ema_momentum: 0.995
+  weak_feature_mask: 0.05
+  weak_edge_drop: 0.05
+  strong_feature_mask: 0.20
+  strong_edge_drop: 0.20
+  node_loss_weight: 0.50
+  subgraph_loss_weight: 0.20
+  subgraph_loss: cosine
+  contrastive_temperature: 0.20
+
+training:
+  epochs: 100
+  batch_size: 256
+  learning_rate: 0.001
+  weight_decay: 0.00001
+  patience: 12
+  gradient_clip_norm: 5.0
+  num_workers: 0
+  seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+metrics:
+  primary: auprc
+  threshold_metric: fraud_f1
+  calibration_bins: 15

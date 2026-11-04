@@ -1,0 +1,15 @@
+{
+  "device": "cpu",
+  "batch_size": 1,
+  "warmup_iterations": 5,
+  "measurement_iterations": 20,
+  "parameters": 28133,
+  "mean_nodes": 5.0,
+  "mean_edges": 8.0,
+  "sampling_mean_ms": 0.15391955002996838,
+  "inference_mean_ms": 2.2787983500165865,
+  "end_to_end_p50_ms": 1.8857424997804628,
+  "end_to_end_p95_ms": 5.437951699923361,
+  "end_to_end_p99_ms": 6.0708903400791305,
+  "transactions_per_second": 410.2466232492757
+}
