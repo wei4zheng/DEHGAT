@@ -1,8 +1,0 @@
-{
-  "pythonhashseed": null,
-  "torch": "2.10.0+cpu",
-  "cuda_available": false,
-  "cuda_version": null,
-  "device_count": 0,
-  "numpy": "2.3.5"
-}
