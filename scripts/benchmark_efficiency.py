@@ -14,7 +14,12 @@ import pandas as pd
 import torch
 
 from dehgat.config import load_config
-from dehgat.data import ReviewFraudDataset, SyntheticTemporalDataset, TemporalIEEECISDataset
+from dehgat.data import (
+    ReviewFraudDataset,
+    SyntheticTemporalDataset,
+    TemporalIEEECISDataset,
+    make_graph_builder,
+)
 from dehgat.models import DEHGAT
 from dehgat.utils import ensure_dir, resolve_device, set_seed
 
@@ -46,18 +51,20 @@ def main() -> None:
     set_seed(seed)
     device = resolve_device(str(config.get("device", "auto")))
     dataset = build_dataset(config, seed)
-    model_config = config["model"]
+    builder = make_graph_builder(dataset, config)
+    graph_cfg = config.get("graph", {})
     model = DEHGAT(
-        input_dims=dataset.input_dims,
-        num_relations=dataset.num_relations,
-        hidden_dim=int(model_config["hidden_dim"]),
-        num_layers=int(model_config["num_layers"]),
-        num_heads=int(model_config["num_heads"]),
-        edge_attr_dim=int(model_config["edge_attr_dim"]),
-        time_frequencies=int(model_config["time_frequencies"]),
-        dropout=float(model_config["dropout"]),
-        negative_slope=float(model_config["negative_slope"]),
-        classifier_dropout=float(model_config["classifier_dropout"]),
+        input_dims=builder.input_dims,
+        num_fields=builder.num_fields,
+        hidden_dim=int(graph_cfg["hidden_dim"]),
+        num_layers=int(graph_cfg["layers"]),
+        num_heads=int(graph_cfg["heads"]),
+        edge_attr_dim=int(config.get("model", {}).get("edge_attr_dim", 3)),
+        time_frequencies=int(graph_cfg["time_frequencies"]),
+        relation_dim=int(graph_cfg["relation_dim"]),
+        subgraph_dim=int(graph_cfg["subgraph_dim"]),
+        subgraph_hidden=int(graph_cfg["subgraph_hidden"]),
+        negative_slope=float(graph_cfg.get("negative_slope", 0.2)),
     ).to(device)
     if args.checkpoint:
         model.load_state_dict(torch.load(args.checkpoint, map_location=device))
@@ -67,7 +74,7 @@ def main() -> None:
 
     for _ in range(args.warmup):
         chosen = rng.choice(test_indices, size=args.batch_size, replace=False)
-        batch = dataset.sample_batch(chosen).to(device)
+        batch = builder.sample_batch(chosen).to(device)
         with torch.no_grad():
             _ = model(batch)
         if device.type == "cuda":
@@ -82,7 +89,7 @@ def main() -> None:
         chosen = rng.choice(test_indices, size=args.batch_size, replace=False)
         total_start = time.perf_counter()
         sampling_start = time.perf_counter()
-        batch = dataset.sample_batch(chosen)
+        batch = builder.sample_batch(chosen)
         sampling_end = time.perf_counter()
         batch = batch.to(device)
         inference_start = time.perf_counter()

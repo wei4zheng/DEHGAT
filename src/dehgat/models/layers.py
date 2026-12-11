@@ -1,3 +1,16 @@
+"""v2 注意力层：代理内软注意力 + 反向直接消息 + 跨字段聚合 + 门控残差。
+
+公式对照（``docs/MODEL_SPECIFICATION.md`` 与论文方法章）：
+
+* 式 (14) 固定频率时间编码 ``psi(dt) = [cos(omega_k dt), sin(omega_k dt)]``，频率不学习；
+* 式 (16)—(19) 交易→代理的多头注意力，边属性项与时间项进打分，代理内做 softmax；
+* 式 (20) 代理→交易的单线性直接消息（每交易每字段至多一个代理）；
+* 式 (21) 跨字段注意力 ``beta``，只在有消息的字段上归一化，空集取 0；
+* 式 (22) 门控残差 ``h + 1[deg>0] * gamma * GELU(m)``，``gamma`` 初始 0.01。
+
+与官方 ``RelationEdgeTimeAttentionLayer`` 的差别：官方按「关系」建参数并先做 relation-wise
+聚合再软融合；v2 按「字段」建参数，正反向用两套独立投影，并在节点内先做 LayerNorm。
+"""
 from __future__ import annotations
 
 import math
@@ -8,218 +21,218 @@ from torch.nn import functional as F
 
 
 def grouped_softmax(scores: torch.Tensor, group_index: torch.Tensor, num_groups: int) -> torch.Tensor:
-    """Apply softmax inside destination-node groups for every attention head."""
+    """按目标节点分组的稳定 softmax（与官方实现同一函数形式）。"""
     if scores.numel() == 0:
         return scores
-    expanded_index = group_index[:, None].expand(-1, scores.shape[1])
+    expanded = group_index[:, None].expand(-1, scores.shape[1])
     maxima = torch.full(
-        (num_groups, scores.shape[1]),
-        -torch.inf,
-        dtype=scores.dtype,
-        device=scores.device,
+        (num_groups, scores.shape[1]), -torch.inf, dtype=scores.dtype, device=scores.device
     )
-    maxima.scatter_reduce_(0, expanded_index, scores, reduce="amax", include_self=True)
+    maxima.scatter_reduce_(0, expanded, scores, reduce="amax", include_self=True)
     stable = scores - maxima[group_index]
     numerator = torch.exp(stable)
     denominator = torch.zeros(
-        (num_groups, scores.shape[1]),
-        dtype=scores.dtype,
-        device=scores.device,
+        (num_groups, scores.shape[1]), dtype=scores.dtype, device=scores.device
     )
     denominator.index_add_(0, group_index, numerator)
     return numerator / denominator[group_index].clamp_min(1e-12)
 
 
-class ContinuousTimeEncoder(nn.Module):
-    """Map nonnegative time gaps to learnable sinusoidal coordinates."""
+class FixedTimeEncoder(nn.Module):
+    """式 (14)：固定频率 ``psi(dt)``，相位用 float64 计算（MPS 无 float64，退回 float32）。"""
 
-    def __init__(self, num_frequencies: int) -> None:
+    def __init__(self, num_frequencies: int, window: float = 1.0) -> None:
         super().__init__()
-        if num_frequencies < 1:
-            raise ValueError("num_frequencies must be positive")
-        base = torch.logspace(-6, 0, steps=num_frequencies)
-        self.log_frequency = nn.Parameter(torch.log(base))
+        self.num_frequencies = int(num_frequencies)
+        self.window = float(window)
+        steps = torch.arange(1, self.num_frequencies + 1, dtype=torch.float64)
+        omega = 2.0**steps * math.pi / self.window
+        self.register_buffer("omega", omega.float())
 
     @property
     def output_dim(self) -> int:
-        return int(self.log_frequency.numel() * 2)
+        return 2 * self.num_frequencies
 
     def forward(self, delta_t: torch.Tensor) -> torch.Tensor:
-        delta_t = delta_t.clamp_min(0.0).unsqueeze(-1)
-        frequency = torch.exp(self.log_frequency).unsqueeze(0)
-        phase = delta_t * frequency
-        return torch.cat([torch.cos(phase), torch.sin(phase)], dim=-1)
+        if delta_t.device.type == "mps":
+            delta = delta_t.clamp_min(0.0).unsqueeze(-1)
+            omega = self.omega
+        else:
+            delta = delta_t.to(torch.float64).clamp_min(0.0).unsqueeze(-1)
+            omega = self.omega.to(torch.float64)
+        phase = delta * omega.unsqueeze(0)
+        out = torch.stack([torch.cos(phase), torch.sin(phase)], dim=-1).reshape(
+            delta_t.shape[0], -1
+        )
+        return out.to(delta_t.dtype)
 
 
-class RelationEdgeTimeAttentionLayer(nn.Module):
-    """Aggregate typed, attributed, and time-aware messages relation by relation."""
+class ProxyAttentionLayer(nn.Module):
+    """一层代理注意力 + 反向直接消息 + 跨字段聚合 + 门控残差。"""
 
     def __init__(
         self,
         hidden_dim: int,
-        num_relations: int,
+        num_fields: int,
         num_heads: int,
         edge_attr_dim: int,
         time_dim: int,
-        dropout: float,
-        negative_slope: float,
+        score_dim: int,
+        relation_dim: int,
+        negative_slope: float = 0.2,
     ) -> None:
         super().__init__()
         if hidden_dim % num_heads != 0:
-            raise ValueError("hidden_dim must be divisible by num_heads")
-        self.hidden_dim = hidden_dim
-        self.num_relations = num_relations
-        self.num_heads = num_heads
-        self.head_dim = hidden_dim // num_heads
-        self.dropout = nn.Dropout(dropout)
-        self.negative_slope = negative_slope
+            raise ValueError("hidden_dim 必须能被 num_heads 整除")
+        self.d = hidden_dim
+        self.F = num_fields
+        self.K = num_heads
+        self.dh = hidden_dim // num_heads
+        self.de = score_dim
+        self.dt = score_dim
+        self.da = relation_dim
+        self.slope = negative_slope
+        concat_dim = 2 * self.dh + self.de + self.dt
 
-        self.source_projection = nn.ModuleList(
-            [nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.target_projection = nn.ModuleList(
-            [nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.edge_projection = nn.ModuleList(
-            [nn.Linear(edge_attr_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.time_projection = nn.ModuleList(
-            [nn.Linear(time_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.message_projection = nn.ModuleList(
-            [nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.edge_message_projection = nn.ModuleList(
-            [nn.Linear(edge_attr_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.relation_output = nn.ModuleList(
-            [nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.attention_vector = nn.Parameter(
-            torch.empty(num_relations, num_heads, self.head_dim * 4)
-        )
-        self.semantic_source = nn.ModuleList(
-            [nn.Linear(hidden_dim, hidden_dim, bias=False) for _ in range(num_relations)]
-        )
-        self.semantic_target = nn.Linear(hidden_dim, hidden_dim, bias=False)
-        self.semantic_query = nn.Parameter(torch.empty(hidden_dim))
-        self.layer_norm = nn.LayerNorm(hidden_dim)
+        # 式 (17)：W_tr 跨字段共享，W_{p,f}、P_f、a_f 按字段独立，T 共享
+        self.W_tr = nn.Parameter(torch.empty(self.K, self.dh, hidden_dim))
+        self.W_p = nn.Parameter(torch.empty(self.F, self.K, self.dh, hidden_dim))
+        self.P = nn.Parameter(torch.empty(self.F, self.K, self.de, edge_attr_dim))
+        self.T = nn.Parameter(torch.empty(self.K, self.dt, time_dim))
+        self.a = nn.Parameter(torch.empty(self.F, self.K, concat_dim))
+
+        # 式 (19)：消息与多头输出
+        self.M_fwd = nn.Parameter(torch.empty(self.F, self.K, self.dh, hidden_dim))
+        self.B_fwd = nn.Parameter(torch.empty(self.F, self.K, self.dh, edge_attr_dim))
+        self.W_O = nn.Parameter(torch.empty(self.F, self.d, self.d))
+
+        # 式 (20)：代理→交易
+        self.M_rev = nn.Parameter(torch.empty(self.F, self.d, self.d))
+        self.B_rev = nn.Parameter(torch.empty(self.F, self.d, edge_attr_dim))
+
+        # 式 (21)：跨字段
+        self.U = nn.Parameter(torch.empty(self.F, self.da, self.d))
+        self.V = nn.Parameter(torch.empty(self.da, self.d))
+        self.q_rel = nn.Parameter(torch.empty(self.da))
+
+        self.norm = nn.LayerNorm(hidden_dim, eps=1e-5)
+        self.gamma = nn.Parameter(torch.full((hidden_dim,), 0.01))
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.xavier_uniform_(module.weight)
-                if module.bias is not None:
-                    nn.init.zeros_(module.bias)
-        nn.init.xavier_uniform_(self.attention_vector)
-        nn.init.normal_(self.semantic_query, std=1.0 / math.sqrt(self.hidden_dim))
+        for tensor in (self.W_tr, self.W_p, self.P, self.T, self.M_fwd, self.B_fwd,
+                       self.W_O, self.M_rev, self.B_rev, self.U, self.V):
+            nn.init.xavier_uniform_(tensor)
+        bound = 1.0 / math.sqrt(self.a.shape[-1])
+        nn.init.uniform_(self.a, -bound, bound)
+        bound_q = 1.0 / math.sqrt(self.da)
+        nn.init.uniform_(self.q_rel, -bound_q, bound_q)
+        nn.init.ones_(self.norm.weight)
+        nn.init.zeros_(self.norm.bias)
+        nn.init.constant_(self.gamma, 0.01)
 
     def forward(
         self,
         h: torch.Tensor,
+        node_type: torch.Tensor,
         edge_index: torch.Tensor,
         edge_type: torch.Tensor,
         edge_attr: torch.Tensor,
         time_encoding: torch.Tensor,
     ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         num_nodes = h.shape[0]
-        relation_messages: list[torch.Tensor] = []
-        relation_masks: list[torch.Tensor] = []
-        attention_values: list[torch.Tensor] = []
-        attention_edges: list[torch.Tensor] = []
-        attention_relations: list[torch.Tensor] = []
+        ht = self.norm(h)
+        source_all = edge_index[0]
+        target_all = edge_index[1]
 
-        for relation in range(self.num_relations):
-            mask = edge_type == relation
-            relation_edge_index = edge_index[:, mask]
-            if relation_edge_index.shape[1] == 0:
-                relation_messages.append(torch.zeros_like(h))
-                relation_masks.append(torch.zeros(num_nodes, dtype=torch.bool, device=h.device))
+        in_degree = torch.zeros(num_nodes, dtype=h.dtype, device=h.device)
+        in_degree.index_add_(0, target_all, torch.ones_like(target_all, dtype=h.dtype))
+
+        # ---- 式 (16)—(19)：交易 → 代理 ----
+        proxy_message = torch.zeros(num_nodes, self.d, dtype=h.dtype, device=h.device)
+        alpha_log: list[torch.Tensor] = []
+        for field in range(self.F):
+            mask = edge_type == field * 2
+            if not bool(mask.any()):
                 continue
+            src, dst = source_all[mask], target_all[mask]
+            z = edge_attr[mask]
+            psi = time_encoding[mask]
 
-            source = relation_edge_index[0]
-            target = relation_edge_index[1]
-            src_repr = self.source_projection[relation](h[source]).view(
-                -1, self.num_heads, self.head_dim
-            )
-            dst_repr = self.target_projection[relation](h[target]).view(
-                -1, self.num_heads, self.head_dim
-            )
-            edge_repr = self.edge_projection[relation](edge_attr[mask]).view(
-                -1, self.num_heads, self.head_dim
-            )
-            time_repr = self.time_projection[relation](time_encoding[mask]).view(
-                -1, self.num_heads, self.head_dim
-            )
-            attention_input = torch.cat(
-                [src_repr, dst_repr, edge_repr, time_repr], dim=-1
-            )
-            score = torch.einsum(
-                "ehd,hd->eh", attention_input, self.attention_vector[relation]
-            )
-            score = F.leaky_relu(score, negative_slope=self.negative_slope)
-            alpha = grouped_softmax(score, target, num_nodes)
-            alpha = self.dropout(alpha)
+            w_src = torch.einsum("ed,kod->eko", ht[src], self.W_tr)
+            w_dst = torch.einsum("ed,kod->eko", ht[dst], self.W_p[field])
+            pz = torch.einsum("eb,kob->eko", z, self.P[field])
+            tpsi = torch.einsum("et,kot->eko", psi, self.T)
+            cat = torch.cat([w_src, w_dst, pz, tpsi], dim=-1)
+            score = torch.einsum("ekc,kc->ek", cat, self.a[field])
+            score = F.leaky_relu(score, negative_slope=self.slope)
+            alpha = grouped_softmax(score, dst, num_nodes)
+            alpha_log.append(alpha.detach())
 
-            node_message = self.message_projection[relation](h[source]).view(
-                -1, self.num_heads, self.head_dim
+            node_msg = torch.einsum("ed,kod->eko", ht[src], self.M_fwd[field])
+            edge_msg = torch.einsum("eb,kob->eko", z, self.B_fwd[field])
+            msg = (node_msg + edge_msg) * alpha.unsqueeze(-1)
+            agg = torch.zeros(
+                (num_nodes, self.K, self.dh), dtype=h.dtype, device=h.device
             )
-            edge_message = self.edge_message_projection[relation](edge_attr[mask]).view(
-                -1, self.num_heads, self.head_dim
-            )
-            message = (node_message + edge_message) * alpha.unsqueeze(-1)
-            aggregated = torch.zeros(
-                (num_nodes, self.num_heads, self.head_dim),
-                dtype=h.dtype,
-                device=h.device,
-            )
-            aggregated.index_add_(0, target, message)
-            aggregated = aggregated.reshape(num_nodes, self.hidden_dim)
-            aggregated = self.relation_output[relation](aggregated)
-            relation_messages.append(aggregated)
-            destination_mask = torch.zeros(num_nodes, dtype=torch.bool, device=h.device)
-            destination_mask[target] = True
-            relation_masks.append(destination_mask)
-            attention_values.append(alpha.detach())
-            attention_edges.append(relation_edge_index.detach())
-            attention_relations.append(
-                torch.full(
-                    (relation_edge_index.shape[1],),
-                    relation,
-                    dtype=torch.long,
-                    device=h.device,
-                )
+            agg.index_add_(0, dst, msg)
+            agg = agg.reshape(num_nodes, self.d)
+            proxy_message = proxy_message + torch.einsum(
+                "nd,od->no", agg, self.W_O[field]
             )
 
-        stacked = torch.stack(relation_messages, dim=1)
-        valid = torch.stack(relation_masks, dim=1)
-        semantic_scores = []
-        target_context = self.semantic_target(h)
-        for relation in range(self.num_relations):
-            context = torch.tanh(
-                self.semantic_source[relation](stacked[:, relation]) + target_context
+        # ---- 式 (20)：代理 → 交易（每交易每字段至多一个代理） ----
+        reverse = torch.zeros((num_nodes, self.F, self.d), dtype=h.dtype, device=h.device)
+        has_reverse = torch.zeros((num_nodes, self.F), dtype=torch.bool, device=h.device)
+        for field in range(self.F):
+            mask = edge_type == field * 2 + 1
+            if not bool(mask.any()):
+                continue
+            src, dst = source_all[mask], target_all[mask]
+            z = edge_attr[mask]
+            msg = torch.einsum("ed,od->eo", ht[src], self.M_rev[field]) + torch.einsum(
+                "eb,ob->eo", z, self.B_rev[field]
             )
-            semantic_scores.append(context @ self.semantic_query)
-        semantic_score = torch.stack(semantic_scores, dim=1)
-        semantic_score = semantic_score.masked_fill(~valid, -torch.inf)
-        no_message = ~valid.any(dim=1)
-        semantic_score[no_message] = 0.0
-        beta = torch.softmax(semantic_score, dim=1)
-        beta = beta.masked_fill(~valid, 0.0)
-        fused = (stacked * beta.unsqueeze(-1)).sum(dim=1)
-        updated = self.layer_norm(h + self.dropout(F.elu(fused)))
+            buffer = torch.zeros(num_nodes, self.d, dtype=h.dtype, device=h.device)
+            buffer.index_add_(0, dst, msg)
+            reverse[:, field, :] = buffer
+            has_reverse[:, field] = True
+
+        # ---- 式 (21)：跨字段 softmax，空集取 0 ----
+        context = torch.tanh(
+            torch.einsum("nfd,fad->nfa", reverse, self.U)
+            + torch.einsum("nd,ad->na", ht, self.V).unsqueeze(1)
+        )
+        relation_score = torch.einsum("nfa,a->nf", context, self.q_rel)
+        relation_score = relation_score.masked_fill(~has_reverse, -torch.inf)
+        empty = ~has_reverse.any(dim=1)
+        relation_score = relation_score.masked_fill(empty[:, None], 0.0)
+        beta = torch.softmax(relation_score, dim=1)
+        beta = beta.masked_fill(~has_reverse, 0.0)
+        transaction_message = (beta.unsqueeze(-1) * reverse).sum(dim=1)
+
+        # ---- 式 (22)：门控残差 ----
+        is_proxy = (node_type == 1).unsqueeze(-1)
+        message = torch.where(is_proxy, proxy_message, transaction_message)
+        gate = (in_degree > 0).to(h.dtype).unsqueeze(-1)
+        updated = h + gate * self.gamma * F.gelu(message)
 
         diagnostics = {
-            "relation_weights": beta.detach(),
-            "edge_attention": torch.cat(attention_values, dim=0)
-            if attention_values
-            else torch.empty(0, self.num_heads, device=h.device),
-            "edge_index": torch.cat(attention_edges, dim=1)
-            if attention_edges
-            else torch.empty(2, 0, dtype=torch.long, device=h.device),
-            "edge_relation": torch.cat(attention_relations, dim=0)
-            if attention_relations
-            else torch.empty(0, dtype=torch.long, device=h.device),
+            "alpha_mean": torch.cat(alpha_log).mean() if alpha_log else h.new_zeros(()),
+            "beta_mean": beta.mean(),
+            "nodes": torch.tensor(float(num_nodes), device=h.device),
         }
         return updated, diagnostics
+
+
+# 兼容旧名：官方脚本与文档里按这两个类名引用
+RelationEdgeTimeAttentionLayer = ProxyAttentionLayer
+ContinuousTimeEncoder = FixedTimeEncoder
+
+__all__ = [
+    "grouped_softmax",
+    "FixedTimeEncoder",
+    "ContinuousTimeEncoder",
+    "ProxyAttentionLayer",
+    "RelationEdgeTimeAttentionLayer",
+]

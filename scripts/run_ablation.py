@@ -1,4 +1,16 @@
 #!/usr/bin/env python3
+"""v2 消融：只动损失权重与历史预算，不动数据划分与可见标签。
+
+官方版本按「关掉哪个旧组件」组织（node SSL / subgraph SSL / 时间编码 / 边属性 / 单关系），
+v2 的四项辅助损失与图预算本身就不同，因此这里改成：
+
+* ``full``              四项辅助损失全开
+* ``no_node_ssl``       节点一致性权重 0
+* ``no_subgraph_ssl``   方向对齐权重 0
+* ``no_vicreg``         方差项 + 协方差项权重 0
+* ``supervised_only``   四项全 0（等价于纯监督）
+* ``budget_10``         历史预算 b 从配置值降到 10（只测图大小的影响）
+"""
 from __future__ import annotations
 
 from _bootstrap import add_source_tree
@@ -16,18 +28,18 @@ from dehgat.data import ReviewFraudDataset, SyntheticTemporalDataset, TemporalIE
 from dehgat.training import train_dehgat
 from dehgat.utils import ensure_dir, resolve_device, set_seed
 
-
-ABLATIONS = {
+ABLATIONS: dict[str, dict[str, float]] = {
     "full": {},
-    "no_node_ssl": {"semi_supervised.node_loss_weight": 0.0},
-    "no_subgraph_ssl": {"semi_supervised.subgraph_loss_weight": 0.0},
+    "no_node_ssl": {"loss.node_weight": 0.0},
+    "no_subgraph_ssl": {"loss.subgraph_weight": 0.0},
+    "no_vicreg": {"loss.variance_weight": 0.0, "loss.covariance_weight": 0.0},
     "supervised_only": {
-        "semi_supervised.node_loss_weight": 0.0,
-        "semi_supervised.subgraph_loss_weight": 0.0,
+        "loss.node_weight": 0.0,
+        "loss.subgraph_weight": 0.0,
+        "loss.variance_weight": 0.0,
+        "loss.covariance_weight": 0.0,
     },
-    "no_time_encoding": {"model.time_frequencies": 1, "runtime.zero_time": True},
-    "no_edge_attributes": {"runtime.zero_edge_attributes": True},
-    "single_relation": {"runtime.single_relation": True},
+    "budget_10": {"graph.history_candidates": 10},
 }
 
 
@@ -48,30 +60,11 @@ def build_dataset(config: dict, seed: int):
     return SyntheticTemporalDataset(config, seed)
 
 
-def patch_dataset(dataset, runtime: dict):
-    original = dataset.sample_batch
-
-    def sample_batch(*args, **kwargs):
-        batch = original(*args, **kwargs)
-        if runtime.get("zero_time"):
-            batch.edge_time_delta.zero_()
-        if runtime.get("zero_edge_attributes"):
-            batch.edge_attr.zero_()
-        if runtime.get("single_relation"):
-            batch.edge_type.zero_()
-        return batch
-
-    dataset.sample_batch = sample_batch
-    if runtime.get("single_relation"):
-        dataset.num_relations = 1
-    return dataset
-
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run DEHGAT component ablations")
+    parser = argparse.ArgumentParser(description="Run DEHGAT-v2 component ablations")
     parser.add_argument("--config", required=True)
     parser.add_argument("--output-dir", default="results/ablation")
-    parser.add_argument("--seed", type=int, default=717)
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     base = load_config(args.config)
     output_dir = ensure_dir(args.output_dir)
@@ -84,14 +77,7 @@ def main() -> None:
             assign(config, key, value)
         set_seed(args.seed)
         dataset = build_dataset(config, args.seed)
-        dataset = patch_dataset(dataset, config.get("runtime", {}))
-        artifacts = train_dehgat(
-            dataset,
-            config,
-            output_dir / name,
-            device,
-            args.seed,
-        )
+        artifacts = train_dehgat(dataset, config, output_dir / name, device, args.seed)
         row = {"variant": name, **artifacts.test_metrics}
         rows.append(row)
         print(json.dumps(row, indent=2))

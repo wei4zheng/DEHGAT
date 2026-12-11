@@ -1,3 +1,7 @@
+# DEHGAT-v2 · IEEE-CIS（时序交易流，100% 标签见 --label-rate 1.0）
+# dataset 段与官方 configs/ieee_cis.yaml 一致；graph 段是 v2 的时序口径：
+#   b=12（历史预算）、feature_clip=10（标准化后按 ±10σ 截断，防止 MLP 头线性外推）、
+#   standardize=false（预处理里特征已逐列 z-score），missing_indicator=true。
 seed: 717
 device: auto
 output_dir: results/ieee_cis
@@ -24,38 +28,64 @@ dataset:
   recent_neighbors_per_proxy: 12
   max_proxy_nodes_per_transaction: 16
 
-model:
-  hidden_dim: 128
-  num_layers: 2
-  num_heads: 4
-  time_frequencies: 8
-  edge_attr_dim: 4
-  dropout: 0.30
-  negative_slope: 0.20
-  classifier_dropout: 0.20
+graph:
+  history_candidates: 12
+  history_window_seconds: 2592000
+  standardize: false
+  missing_indicator: true
+  feature_clip: 10.0
+  hidden_dim: 64
+  layers: 2
+  heads: 4
+  time_frequencies: 16
+  relation_dim: 32
+  subgraph_dim: 32
+  subgraph_hidden: 128
+  center_skip: false
 
-semi_supervised:
-  warmup_epochs: 10
-  pseudo_label_threshold: 0.95
-  ema_momentum: 0.995
-  weak_feature_mask: 0.05
-  weak_edge_drop: 0.05
-  strong_feature_mask: 0.20
-  strong_edge_drop: 0.20
-  node_loss_weight: 0.50
-  subgraph_loss_weight: 0.20
-  subgraph_loss: cosine
-  contrastive_temperature: 0.20
+views:
+  weak:
+    historical_edge_pair_drop: 0.05
+    non_target_coordinate_mask: 0.05
+  strong:
+    historical_edge_pair_drop: 0.15
+    non_target_coordinate_mask: 0.20
+
+loss:
+  node_weight: 1.0
+  subgraph_weight: 1.0
+  variance_weight: 1.0
+  covariance_weight: 1.0
+  variance_target: 1.0
+  variance_eps: 0.0001
+  pseudo_positive_threshold: 0.95
+  node_min_count: 8
+  pseudo_positive_weight: 1.0
+  pseudo_negative_weight: 0.25
 
 training:
-  epochs: 100
-  batch_size: 256
+  labeled_centers_per_step: 64
+  unlabeled_centers_per_step: 192
+  supervised_batch_size: 256
+  epochs: 12
+  steps_per_epoch: 300
+  warmup_epochs: 5
+  ramp_epochs: 5
+  ema_decay: 0.999
+  optimizer: AdamW
   learning_rate: 0.001
-  weight_decay: 0.00001
+  adam_betas: [0.9, 0.999]
+  adam_eps: 0.00000001
+  weight_decay: 0.0001
+  gradient_clip: 5.0
   patience: 12
-  gradient_clip_norm: 5.0
-  num_workers: 0
-  seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  eval_batch_size: 256
+  eval_fraction: 0.10
+  test_fraction: 1.0
+  seeds: [0]
+
+model:
+  edge_attr_dim: 3
 
 metrics:
   primary: auprc
