@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite the associated study and this repository."
-title: "DEHGAT: A Dynamic Edge-Enhanced Heterogeneous Graph Attention Network with Multi-granularity Semi-Supervised Learning for E-Payment Fraud Detection"
+title: "DEHGAT: Fusing a Dynamic Edge-Enhanced Heterogeneous Graph Attention Network with Gradient-Boosted Trees for Low-Label E-Payment Fraud Detection"
 type: software
 authors:
   - name: "Research Team"

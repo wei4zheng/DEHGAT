@@ -212,7 +212,40 @@ def evaluate_static_dataset(
     f_lgb = run_fusion("LightGBM + DEHGAT-Graph", val_lgb, test_lgb)
     f_hgb = run_fusion("HistGBDT + DEHGAT-Graph", val_hgb, test_hgb)
 
+    # Same fusion procedure with the static graph baselines (run_static_graph_baselines.py --seed <seed>),
+    # so that the gain of DEHGAT over LightGBM is compared with that of other graph branches.
+    f_other = {}
+    base_dir = VER_DIR / "static_graph_baselines" / ds_name
+    for slug, label in [("graphsage", "GraphSAGE"), ("r_gcn", "R-GCN"), ("hgt", "HGT"), ("pc_gnn", "PC-GNN")]:
+        path = base_dir / f"{slug}_seed{seed}.npz"
+        if not path.exists():
+            print(f"  [skip] {path} not found", flush=True)
+            continue
+        z = np.load(path)
+        pos_val = {int(k): j for j, k in enumerate(z["val_id"])}
+        pos_test = {int(k): j for j, k in enumerate(z["test_id"])}
+        assert set(pos_val) == set(int(k) for k in val_idx) and set(pos_test) == set(int(k) for k in test_idx)
+        vb = np.asarray(z["val_prob"])[[pos_val[int(k)] for k in val_idx]]
+        tb = np.asarray(z["test_prob"])[[pos_test[int(k)] for k in test_idx]]
+        assert np.array_equal(np.asarray(z["test_label"])[[pos_test[int(k)] for k in test_idx]], y_test)
+        vt, vg = safe_logit(val_lgb), safe_logit(vb)
+        tt, tg = safe_logit(test_lgb), safe_logit(tb)
+        best_a, best_ap = 0.0, -1.0
+        for a in np.linspace(0.0, 1.0, 101):
+            ap = float(average_precision_score(y_val, sigmoid((1.0 - a) * vt + a * vg)))
+            if ap > best_ap:
+                best_ap, best_a = ap, float(a)
+        v_f = sigmoid((1.0 - best_a) * vt + best_a * vg)
+        t_f = sigmoid((1.0 - best_a) * tt + best_a * tg)
+        m_f = compute_verified_metrics(y_test, t_f, choose_best_f1_threshold(y_val, v_f))
+        f_other[f"LightGBM + {label}"] = {"alpha_star": round(best_a, 2), "fused_test_metrics": m_f,
+                                         "graph_test_metrics": compute_verified_metrics(
+                                             y_test, tb, choose_best_f1_threshold(y_val, vb))}
+        print(f"[{ds_name:7s} | {'LightGBM + ' + label:24s}] a*={best_a:.2f} AP={m_f['auprc']:.4f} "
+              f"AUC={m_f['auroc']:.4f} F1={m_f['fraud_f1']:.4f}", flush=True)
+
     return {
+        "fusion_other_graphs": f_other,
         "dataset": ds_name,
         "seed": seed,
         "label_rate": label_rate,
@@ -231,34 +264,71 @@ def evaluate_static_dataset(
 
 
 def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seeds", nargs="+", type=int, default=[0],
+                    help="seeds of the saved checkpoints (train_v42.py --seeds); each seed has its own split and mask")
+    args = ap.parse_args()
     t0 = time.perf_counter()
     device = pick_device()
-    out = {
-        "device": str(device),
-        "datasets": {},
-    }
-    out["datasets"]["amazon"] = evaluate_static_dataset(
-        ds_name="amazon",
-        cfg_path=CONFIG_DIR / "amazon.yaml",
-        ckpt_path=AMAZON_CKPT_DIR / "full" / "seed_0" / "best_teacher_v42.pt",
-        expected_gnn_ap=0.803030,
-        expected_gnn_auc=0.944327,
-        expected_hgb_ap=0.8798,
-        device=device,
-    )
-    out["datasets"]["yelpchi"] = evaluate_static_dataset(
-        ds_name="yelpchi",
-        cfg_path=CONFIG_DIR / "yelpchi.yaml",
-        ckpt_path=YELPCHI_CKPT_DIR / "full" / "seed_0" / "best_teacher_v42.pt",
-        expected_gnn_ap=0.579983,
-        expected_gnn_auc=0.872949,
-        expected_hgb_ap=0.6308,
-        device=device,
-    )
-    out["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
-    out_path = VER_DIR / "static_fusion_verified.json"
-    out_path.write_text(json.dumps(out, indent=2), encoding="utf-8")
-    print(f"Saved static fusion results to {out_path} ({out['elapsed_seconds']}s)", flush=True)
+    per_seed = []
+    for seed in args.seeds:
+        out = {"device": str(device), "seed": seed, "datasets": {}}
+        out["datasets"]["amazon"] = evaluate_static_dataset(
+            ds_name="amazon",
+            cfg_path=CONFIG_DIR / "amazon.yaml",
+            ckpt_path=AMAZON_CKPT_DIR / "full" / f"seed_{seed}" / "best_teacher_v42.pt",
+            expected_gnn_ap=0.803030,
+            expected_gnn_auc=0.944327,
+            expected_hgb_ap=0.8798,
+            device=device,
+            seed=seed,
+        )
+        out["datasets"]["yelpchi"] = evaluate_static_dataset(
+            ds_name="yelpchi",
+            cfg_path=CONFIG_DIR / "yelpchi.yaml",
+            ckpt_path=YELPCHI_CKPT_DIR / "full" / f"seed_{seed}" / "best_teacher_v42.pt",
+            expected_gnn_ap=0.579983,
+            expected_gnn_auc=0.872949,
+            expected_hgb_ap=0.6308,
+            device=device,
+            seed=seed,
+        )
+        out["elapsed_seconds"] = round(time.perf_counter() - t0, 2)
+        per_seed.append(out)
+        name = "static_fusion_verified.json" if seed == 0 else f"static_fusion_verified_seed{seed}.json"
+        (VER_DIR / name).write_text(json.dumps(out, indent=2), encoding="utf-8")
+        print(f"Saved static fusion results to {VER_DIR / name} ({out['elapsed_seconds']}s)", flush=True)
+
+    if len(per_seed) > 1:
+        summary = {"seeds": args.seeds, "datasets": {}}
+        for ds in ("yelpchi", "amazon"):
+            rows = {
+                "LightGBM": [r["datasets"][ds]["lightgbm"] for r in per_seed],
+                "HistGBDT": [r["datasets"][ds]["histgbdt"] for r in per_seed],
+                "DEHGAT-Graph": [r["datasets"][ds]["dehgat_graph"] for r in per_seed],
+                "DEHGAT (LightGBM + DEHGAT-Graph)": [r["datasets"][ds]["fusion_lightgbm_dehgat"]["fused_test_metrics"]
+                                                     for r in per_seed],
+                "HistGBDT + DEHGAT-Graph": [r["datasets"][ds]["fusion_histgbdt_dehgat"]["fused_test_metrics"]
+                                            for r in per_seed],
+            }
+            for name in per_seed[0]["datasets"][ds].get("fusion_other_graphs", {}):
+                if all(name in r["datasets"][ds].get("fusion_other_graphs", {}) for r in per_seed):
+                    rows[name] = [r["datasets"][ds]["fusion_other_graphs"][name]["fused_test_metrics"] for r in per_seed]
+            d = {}
+            for name, ms in rows.items():
+                d[name] = {k: {"mean": float(np.mean([m[k] for m in ms])),
+                               "sd": float(np.std([m[k] for m in ms], ddof=1)),
+                               "values": [float(m[k]) for m in ms]}
+                           for k in ("auprc", "auroc", "fraud_f1", "recall_at_fpr_1pct")}
+            gain = [a["auprc"] - b["auprc"] for a, b in zip(rows["DEHGAT (LightGBM + DEHGAT-Graph)"], rows["LightGBM"])]
+            d["gain_vs_lightgbm"] = {"mean": float(np.mean(gain)), "sd": float(np.std(gain, ddof=1)),
+                                     "wins": int(sum(g > 0 for g in gain)), "values": [float(g) for g in gain]}
+            d["alpha"] = [r["datasets"][ds]["fusion_lightgbm_dehgat"]["alpha_star"] for r in per_seed]
+            summary["datasets"][ds] = d
+        (VER_DIR / "static_fusion_seeds.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        print(f"Saved {VER_DIR / 'static_fusion_seeds.json'}", flush=True)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ Models, all fitted on the same visible training nodes as the graph models
   Degrees and neighbour means use the graph structure and node features only, never labels.
 
 Outputs (``<DEHGAT_OUTPUT_DIR>/static_tabular_baselines/``):
-``baselines_<dataset>_lr0.10.json`` and ``gbdt_graphstats.json``.
+``baselines_<dataset>_lr0.10.json`` and ``gbdt_graphstats.json`` (seed 0; other seeds add ``_seed<k>``).
 
 This script was added for the public release. HistGBDT reproduces the earlier numbers
 exactly; the paper's Logistic Regression, MLP, Random Forest and graph-statistics rows are
@@ -140,11 +140,12 @@ def main() -> None:
     for name in args.datasets:
         rows, gs = run_dataset(name, args.seed, args.label_rate)
         gs_all[name] = gs
-        (OUT_DIR / f"baselines_{name}_lr{args.label_rate:.2f}.json").write_text(
+        suffix = "" if args.seed == 0 else f"_seed{args.seed}"
+        (OUT_DIR / f"baselines_{name}_lr{args.label_rate:.2f}{suffix}.json").write_text(
             json.dumps({"dataset": name, "seed": args.seed, "label_rate": args.label_rate, "baselines": rows}, indent=2),
             encoding="utf-8",
         )
-    gs_path = OUT_DIR / "gbdt_graphstats.json"
+    gs_path = OUT_DIR / ("gbdt_graphstats.json" if args.seed == 0 else f"gbdt_graphstats_seed{args.seed}.json")
     old = json.loads(gs_path.read_text(encoding="utf-8")) if gs_path.exists() else {}
     old.update(gs_all)
     gs_path.write_text(json.dumps(old, indent=2), encoding="utf-8")

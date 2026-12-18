@@ -1,4 +1,4 @@
-# DEHGAT: A Dynamic Edge-Enhanced Heterogeneous Graph Attention Network with Multi-granularity Semi-Supervised Learning for E-Payment Fraud Detection
+# DEHGAT: Fusing a Dynamic Edge-Enhanced Heterogeneous Graph Attention Network with Gradient-Boosted Trees for Low-Label E-Payment Fraud Detection
 
 Code for training, evaluating and fusing **DEHGAT** on **IEEE-CIS** (strict chronological split), **YelpChi** and **Amazon**, and for every baseline, ablation, out-of-time window, significance test and efficiency measurement reported in the paper.
 
@@ -115,28 +115,55 @@ python scripts/generate_paper_figures.py                     # quick-look plots 
 
 The figures in the paper were drawn in Microsoft Visio from the numbers these scripts write; the matplotlib plots are only for checking the data.
 
+### 5. Five-seed experiments of the revised paper (seeds 0-4)
+
+The revised paper reports means and sample standard deviations over seeds 0-4. For each seed and label ratio, one nested stratified label mask is shared by all models; the seed also sets parameter initialisation and sampling. All graph models use the corrected time encoding (16 fixed frequencies, periods from 1 minute to 30 days); `DEHGAT_TIME_ENCODING=legacy` restores the encoding of the earlier single-seed runs.
+
+```bash
+python scripts/build_ieee_proxy_aggregates.py                # 75 label-free, time-respecting proxy aggregates (LightGBM-agg)
+python scripts/run_ieee_multiseed.py --seeds 0 1 2 3 4       # LightGBM, LightGBM-agg, HGT, TGN, DEHGAT-Graph; 1/5/10/20/100%
+python scripts/run_ieee_multiseed.py --seeds 0 1 2 3 4 --parts xgb
+python scripts/run_ieee_multiseed.py --seeds 0 1 2 3 4 --parts lr rf sage gat rgcn --rates 1.0
+python scripts/run_ieee_multiseed.py --seeds 0 1 2 3 4 --parts dehgat --ablations 0.01 0.10 1.0
+python scripts/run_ieee_multiseed.py --seeds 0 1 2 3 4 --ablations 0.01 0.10 1.0 --only-ablations abl_static
+python scripts/eval_ieee_multiseed.py                        # fusion (validation-selected, fixed 0.2, 1,000 validation labels),
+                                                             # seed statistics, stratified bootstrap (B = 1000)
+python scripts/eval_ieee_paper_tables.py                     # threshold metrics, confusion matrices, four test windows
+
+# YelpChi and Amazon, 10% visible training labels, seeds 0-4
+python src/static_dehgat/train_v42.py --config configs/yelpchi.yaml --seeds 0,1,2,3,4 --variants full,supervised_only --label-rate 0.1
+python src/static_dehgat/train_v42.py --config configs/amazon.yaml  --seeds 0,1,2,3,4 --variants full,supervised_only --label-rate 0.1
+python scripts/run_static_graph_baselines.py --seed 0        # repeat for seeds 1-4
+python scripts/run_static_tabular_baselines.py --seed 0      # repeat for seeds 1-4
+python scripts/eval_static_gbdt_dehgat_fusion.py --seeds 0 1 2 3 4
+```
+
+Outputs: `outputs/ieee_multiseed/seed_<s>/` (validation and test scores of every model), `outputs/ieee_multiseed/summary.json`, `outputs/ieee_multiseed/paper_tables.json`, and for the static datasets `outputs/static_fusion_verified_seed<s>.json`, `outputs/static_graph_baselines/`, `outputs/static_tabular_baselines/`.
+
 ## Paper tables and the scripts that produce them
+
+Revised paper (five seeds, step 5). The single-seed scripts of steps 1-4 produced the earlier version and are kept for reference.
 
 | Paper | Script(s) | Output under `outputs/` |
 |---|---|---|
 | Tables 3-5 (data, graph, label budgets) | `compute_data_graph_stats.py` | `data_graph_stats.json` |
-| Table 6 (IEEE-CIS, all labels) | `run_ieee_tabular_baselines.py`, `run_ieee_graph_baselines.py`, `train_v42.py`, `export_ieee_dehgat_scores.py`, `eval_gbdt_dehgat_fusion.py` | `ieee_tabular_baselines/`, `ieee_graph_baselines/`, `ieee_dehgat_scores/`, `gbdt_dehgat_fusion_full_verified.json` |
-| Table 7, Figure 5 (label ratios) | `run_ieee_lowlabel_and_ablations.py`, `eval_gbdt_dehgat_fusion.py` | `ieee_lowlabel_ablations/`, `gbdt_dehgat_fusion_full_verified.json` |
-| Table 8 (LightGBM + HGT / TGN at every ratio) | `run_ieee_lowlabel_and_ablations.py --parts tabular graph`, `eval_gbdt_dehgat_fusion.py` | `gbdt_dehgat_fusion_full_verified.json` |
-| Table 9 (ablations) | `run_ieee_lowlabel_and_ablations.py`, `run_ieee_100pct_wo_rel.py`, `eval_fusion_ablations_and_windows.py` | `ieee_lowlabel_ablations/`, `fusion_ablations_7_11a_verified.json` |
-| Table 10, Figure 6 (four test windows) | `eval_fusion_ablations_and_windows.py` | `fusion_ablations_7_11a_verified.json` |
-| Table 11 (efficiency) | `benchmark_ieee_efficiency.py` | `ieee_efficiency_benchmark.json` |
-| Table 12 (YelpChi, Amazon) | `train_v42.py`, `run_static_graph_baselines.py`, `run_static_tabular_baselines.py`, `eval_static_gbdt_dehgat_fusion.py` | `static_graph_baselines/`, `static_tabular_baselines/`, `static_fusion_verified.json` |
-| Tables 13(a)-(b) (confusion matrices, pseudo labels) | `evaluate_saved_results.py`, `train_v42.py` summaries | `verified_eval_tables.json` |
-| Bootstrap and Holm tests | `eval_and_plot_bootstrap_fig7.py`, `eval_gbdt_dehgat_fusion.py` | `bootstrap_*.json`, fusion JSON |
+| Table 6 (IEEE-CIS, all labels) | `run_ieee_multiseed.py`, `eval_ieee_multiseed.py`, `eval_ieee_paper_tables.py` | `ieee_multiseed/summary.json`, `ieee_multiseed/paper_tables.json` |
+| Table 7, Figure 5 (label ratios) | `run_ieee_multiseed.py`, `eval_ieee_multiseed.py` | `ieee_multiseed/summary.json` |
+| Table 8 (fused systems, fixed weight, 1,000 validation labels, LightGBM-agg, XGBoost) | `build_ieee_proxy_aggregates.py`, `run_ieee_multiseed.py`, `eval_ieee_multiseed.py` | `ieee_multiseed/summary.json` |
+| Table 9 (ablations) | `run_ieee_multiseed.py --ablations`, `eval_ieee_multiseed.py` | `ieee_multiseed/summary.json` |
+| Table 10, Figure 6 (four out-of-time segments) | `eval_ieee_paper_tables.py` | `ieee_multiseed/paper_tables.json` |
+| Table 11 (efficiency, Apple M4 Pro) | `benchmark_ieee_efficiency.py` | `ieee_efficiency_benchmark.json` |
+| Table 12 (YelpChi, Amazon) | `train_v42.py`, `run_static_graph_baselines.py`, `run_static_tabular_baselines.py`, `eval_static_gbdt_dehgat_fusion.py` | `static_graph_baselines/`, `static_tabular_baselines/`, `static_fusion_verified_seed<s>.json` |
+| Table 13 (EMA teacher, pseudo-labels) | `run_ieee_multiseed.py`, `train_v42.py` | `ieee_multiseed/seed_<s>/dehgat_full_p<pct>.json`, `checkpoints/<dataset>/runs_v42.json` |
+| Table A.2 (confusion matrices, seed 0) | `eval_ieee_paper_tables.py` | `ieee_multiseed/paper_tables.json` |
 
 ## Protocol notes
 
 - **No leakage.** IEEE-CIS is split 60/20/20 at timestamp-group boundaries (`max(t_train) < min(t_val)`, `max(t_val) < min(t_test)`). Scalers, proxy statistics, fusion weights and F1 thresholds are fitted on training or validation data only and frozen before the test set is scored. Each transaction is scored with the history strictly before its timestamp.
 - **Fusion.** `p = sigmoid((1 - alpha) * logit(p_tree) + alpha * logit(p_graph))`, `alpha` in `{0, 0.01, ..., 1}` chosen by validation AUPRC.
-- **Hardware and seeds.** The paper reports seed 0 on an Apple M4 Pro (PyTorch MPS). Tree models are deterministic and reproduce exactly. Graph models are not bit-for-bit reproducible across devices; on an NVIDIA GPU the low-label HGT and TGN baselines moved by up to 0.03 AUPRC and their LightGBM fusions by about 0.005. The scripts print such differences instead of stopping. See `docs/REPRODUCTION_CHECK.md`.
+- **Hardware and seeds.** The accuracy results of the revised paper are means over seeds 0-4 run on an NVIDIA RTX 5060 Ti (PyTorch CUDA, step 5 above); the latency measurements were made on an Apple M4 Pro (PyTorch MPS). Tree models are deterministic and reproduce exactly. Graph models are not bit-for-bit reproducible across devices; the earlier single-seed MPS runs (steps 1-4) moved by up to 0.03 AUPRC for the low-label HGT and TGN baselines when rerun on CUDA. See `docs/REPRODUCTION_CHECK.md`.
 - **Added for this release.** `export_ieee_dehgat_scores.py`, `run_static_tabular_baselines.py`, the low-label LightGBM + HGT / TGN fusion pairs and the `--parts` option were added when the code was prepared for publication; the earlier experiment folders held their outputs but not these scripts.
-- **Time encoding.** With the window `W = 1` second used in the experiments, the sinusoidal time encoding is effectively constant over the 30-day history, so removing it does not change the scores (Table 9). The paper states this.
+- **Time encoding.** The earlier single-seed runs used a frequency scale that made the sinusoidal time encoding effectively constant over the 30-day history. The five-seed runs use fixed periods from 1 minute to 30 days (`static_dehgat.model_v42.time_frequencies`); `DEHGAT_TIME_ENCODING=legacy` restores the old behaviour.
 
 ## License
 

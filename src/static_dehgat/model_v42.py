@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 from torch import nn
@@ -44,15 +45,42 @@ def grouped_softmax(scores: torch.Tensor, group_index: torch.Tensor, num_groups:
     return numerator / denominator[group_index].clamp_min(1e-12)
 
 
-class FixedTimeEncoder(nn.Module):
-    """式 (14)：固定频率 ψ(Δt)，频率不学习，float64 计算相位后转模型精度。"""
+TIME_PERIOD_MIN = 60.0  # 1 minute
+TIME_PERIOD_MAX = 30 * 86400.0  # 30 days, the history window
 
-    def __init__(self, num_frequencies: int, window: float = 1.0) -> None:
+
+def time_frequencies(num_frequencies: int, window: float = 1.0, mode: str | None = None) -> torch.Tensor:
+    """Angular frequencies of the fixed time encoding.
+
+    ``log`` (default): periods P_s spaced evenly on a log scale from 1 minute to 30 days,
+    omega_s = 2*pi / P_s, so integer-second gaps inside the 30-day window are distinguishable.
+    ``legacy``: omega_s = 2^s * pi / window as in the 2026-12-12 runs; with window = 1 s and
+    integer-second gaps every phase is a multiple of 2*pi and the encoding is constant.
+    The mode can be overridden with the environment variable DEHGAT_TIME_ENCODING.
+    Checkpoints store ``omega`` as a buffer, so a loaded model keeps the frequencies it was
+    trained with.
+    """
+    mode = (mode or os.environ.get("DEHGAT_TIME_ENCODING", "log")).lower()
+    n = int(num_frequencies)
+    if mode == "legacy":
+        steps = torch.arange(1, n + 1, dtype=torch.float64)
+        return 2.0**steps * math.pi / float(window)
+    if mode == "log":
+        periods = torch.logspace(
+            math.log10(TIME_PERIOD_MIN), math.log10(TIME_PERIOD_MAX), n, dtype=torch.float64
+        )
+        return 2.0 * math.pi / periods
+    raise ValueError(f"unknown time encoding mode: {mode}")
+
+
+class FixedTimeEncoder(nn.Module):
+    """式 (11)：固定频率 ψ(Δt)，频率不学习，float64 计算相位后转模型精度。"""
+
+    def __init__(self, num_frequencies: int, window: float = 1.0, mode: str | None = None) -> None:
         super().__init__()
         self.num_frequencies = int(num_frequencies)
         self.window = float(window)
-        steps = torch.arange(1, self.num_frequencies + 1, dtype=torch.float64)
-        omega = 2.0**steps * math.pi / self.window
+        omega = time_frequencies(self.num_frequencies, self.window, mode)
         self.register_buffer("omega", omega.float())
 
     @property

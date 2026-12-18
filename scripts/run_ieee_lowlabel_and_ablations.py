@@ -530,7 +530,14 @@ def run_lowlabel_graph_baseline(
     label_rate: float,
     device: torch.device,
     seed: int = 0,
+    ema_decay: float | None = None,
 ) -> dict:
+    """Train an HGT / TGN baseline on the visible labels.
+
+    With ``ema_decay`` set, an exponential moving average of the parameters (decay
+    min(ema_decay, (1 + n) / (10 + n)) after n optimizer steps) is used for early stopping and
+    inference, the same weight averaging that DEHGAT's teacher receives.
+    """
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     pct = int(round(label_rate * 100))
     run_key = f"{tag_prefix}_p{pct}"
@@ -560,6 +567,12 @@ def run_lowlabel_graph_baseline(
         [{"params": decay, "weight_decay": 1e-4}, {"params": no_decay, "weight_decay": 0.0}],
         lr=1e-3,
     )
+    ema = None
+    if ema_decay:
+        ema = copy.deepcopy(model)
+        for p in ema.parameters():
+            p.requires_grad_(False)
+    n_updates = 0
 
     batch_size = min(128, max(32, len(visible) // 16))
     steps_per_epoch = min(200, max(40, int(math.ceil(len(visible) / batch_size))))
@@ -586,13 +599,22 @@ def run_lowlabel_graph_baseline(
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             optimizer.step()
+            if ema is not None:
+                n_updates += 1
+                d = min(float(ema_decay), (1.0 + n_updates) / (10.0 + n_updates))
+                with torch.no_grad():
+                    for ep_, mp_ in zip(ema.parameters(), model.parameters()):
+                        ep_.mul_(d).add_(mp_.detach(), alpha=1.0 - d)
+                    for eb_, mb_ in zip(ema.buffers(), model.buffers()):
+                        eb_.copy_(mb_)
 
-        val_probs = predict_baseline(model, data, data.split_val, w_plus=w_plus, device=device)
+        eval_model = ema if ema is not None else model
+        val_probs = predict_baseline(eval_model, data, data.split_val, w_plus=w_plus, device=device)
         val_ap = float(average_precision_score(y_va, val_probs))
         if val_ap > best_val_ap:
             best_val_ap = val_ap
             best_epoch = epoch
-            best_sd = copy.deepcopy(model.state_dict())
+            best_sd = copy.deepcopy(eval_model.state_dict())
             wait = 0
         else:
             wait += 1
@@ -622,6 +644,7 @@ def run_lowlabel_graph_baseline(
         "model": model_name,
         "seed": seed,
         "label_rate": float(label_rate),
+        "ema_decay": ema_decay,
         "visible_train_n": int(len(visible)),
         "visible_train_fraud": int((y_vis == 1).sum()),
         "best_epoch": best_epoch,

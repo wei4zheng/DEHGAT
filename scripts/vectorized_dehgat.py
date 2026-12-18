@@ -144,14 +144,15 @@ def make_nested_stratified_mask(
 
 
 class FixedTimeEncoderVec(nn.Module):
-    """Exact mirror of model_v42.FixedTimeEncoder."""
+    """Exact mirror of model_v42.FixedTimeEncoder (same frequencies, see time_frequencies)."""
 
-    def __init__(self, num_frequencies: int = 16, window: float = 1.0) -> None:
+    def __init__(self, num_frequencies: int = 16, window: float = 1.0, mode: str | None = None) -> None:
         super().__init__()
+        from static_dehgat.model_v42 import time_frequencies
+
         self.num_frequencies = int(num_frequencies)
         self.window = float(window)
-        steps = torch.arange(1, self.num_frequencies + 1, dtype=torch.float64)
-        omega = 2.0**steps * math.pi / self.window
+        omega = time_frequencies(self.num_frequencies, self.window, mode)
         self.register_buffer("omega", omega.float())
 
     @property
