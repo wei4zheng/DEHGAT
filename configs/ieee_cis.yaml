@@ -1,19 +1,16 @@
-# DEHGAT-v2 · IEEE-CIS（时序交易流，100% 标签见 --label-rate 1.0）
-# dataset 段与官方 configs/ieee_cis.yaml 一致；graph 段是 v2 的时序口径：
-#   b=12（历史预算）、feature_clip=10（标准化后按 ±10σ 截断，防止 MLP 头线性外推）、
-#   standardize=false（预处理里特征已逐列 z-score），missing_indicator=true。
-seed: 717
-device: auto
-output_dir: results/ieee_cis
+# DEHGAT configuration for IEEE-CIS (strict chronological dynamic heterogeneous graph, b=12, clip=10).
+method_version: DEHGAT
+method_variant: fixed_threshold_main
 
 dataset:
   name: ieee_cis
-  raw_dir: data/raw/ieee_cis
-  processed_dir: data/processed/ieee_cis
+  raw_dir: data/ieee_cis
+  processed_dir: data/ieee_cis_processed
   train_ratio: 0.60
   validation_ratio: 0.20
   test_ratio: 0.20
   label_rates: [0.01, 0.05, 0.10, 0.20, 1.00]
+  temporal: true
   proxy_fields:
     card: [card1, card2, card3, card4, card5, card6]
     address: [addr1, addr2]
@@ -33,7 +30,7 @@ graph:
   history_window_seconds: 2592000
   standardize: false
   missing_indicator: true
-  feature_clip: 10.0
+  stats_cache_dir: data/ieee_cis_processed/stats
   hidden_dim: 64
   layers: 2
   heads: 4
@@ -41,7 +38,7 @@ graph:
   relation_dim: 32
   subgraph_dim: 32
   subgraph_hidden: 128
-  center_skip: false
+  feature_clip: 10.0
 
 views:
   weak:
@@ -58,7 +55,9 @@ loss:
   covariance_weight: 1.0
   variance_target: 1.0
   variance_eps: 0.0001
+  pseudo_hard_label_threshold: 0.5
   pseudo_positive_threshold: 0.95
+  pseudo_negative_score_upper_bound: 0.05
   node_min_count: 8
   pseudo_positive_weight: 1.0
   pseudo_negative_weight: 0.25
@@ -66,8 +65,7 @@ loss:
 training:
   labeled_centers_per_step: 64
   unlabeled_centers_per_step: 192
-  supervised_batch_size: 256
-  epochs: 12
+  epochs: 12          # paper setting for 100% labels (12 x 300 steps); low-label schedules are set in run_ieee_lowlabel_and_ablations.py
   steps_per_epoch: 300
   warmup_epochs: 5
   ramp_epochs: 5
@@ -75,19 +73,13 @@ training:
   optimizer: AdamW
   learning_rate: 0.001
   adam_betas: [0.9, 0.999]
-  adam_eps: 0.00000001
+  adam_eps: 1.0e-08
   weight_decay: 0.0001
   gradient_clip: 5.0
   patience: 12
   eval_batch_size: 256
-  eval_fraction: 0.10
+  eval_fraction: 0.1
   test_fraction: 1.0
-  seeds: [0]
 
 model:
   edge_attr_dim: 3
-
-metrics:
-  primary: auprc
-  threshold_metric: fraud_f1
-  calibration_bins: 15

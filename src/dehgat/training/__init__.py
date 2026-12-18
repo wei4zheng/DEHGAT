@@ -1,3 +1,4 @@
-from .trainer import train_dehgat
+"""Minimal training helpers for DEHGAT."""
+from .ema import EMATeacher
 
-__all__ = ["train_dehgat"]
+__all__ = ["EMATeacher"]

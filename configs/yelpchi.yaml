@@ -1,21 +1,18 @@
-# DEHGAT-v2 · YelpChi（静态多关系图，10% 可见标签）
-# dataset 段与官方 configs/yelpchi.yaml 一致；graph/views/loss/training 换成 v2 口径。
-seed: 717
-device: auto
-output_dir: results/yelpchi
+# DEHGAT configuration for YelpChi (static multi-relational review fraud graph).
+method_version: DEHGAT
+method_variant: fixed_threshold_main
 
 dataset:
   name: yelpchi
-  raw_path: data/raw/yelpchi/YelpChi.mat
+  raw_path: data/yelpchi/YelpChi.mat
   train_ratio: 0.60
   validation_ratio: 0.20
   test_ratio: 0.20
   label_rates: [0.01, 0.05, 0.10, 0.20, 1.00]
   relations: [net_rur, net_rsr, net_rtr]
   node_type: review
+  unlabeled_prefix: 0
   temporal: false
-  fanout_per_relation: 12
-  ego_hops: 2
 
 graph:
   history_candidates: 50
@@ -26,8 +23,6 @@ graph:
   relation_dim: 32
   subgraph_dim: 32
   subgraph_hidden: 128
-  standardize: true
-  center_skip: false
 
 views:
   weak:
@@ -44,7 +39,9 @@ loss:
   covariance_weight: 1.0
   variance_target: 1.0
   variance_eps: 0.0001
+  pseudo_hard_label_threshold: 0.5
   pseudo_positive_threshold: 0.95
+  pseudo_negative_score_upper_bound: 0.05
   node_min_count: 8
   pseudo_positive_weight: 1.0
   pseudo_negative_weight: 0.25
@@ -52,7 +49,6 @@ loss:
 training:
   labeled_centers_per_step: 64
   unlabeled_centers_per_step: 192
-  supervised_batch_size: 256
   epochs: 30
   warmup_epochs: 5
   ramp_epochs: 5
@@ -65,14 +61,3 @@ training:
   gradient_clip: 5.0
   patience: 12
   eval_batch_size: 256
-  eval_fraction: 1.0
-  test_fraction: 1.0
-  seeds: [0]
-
-model:
-  edge_attr_dim: 3
-
-metrics:
-  primary: auprc
-  threshold_metric: fraud_f1
-  calibration_bins: 15

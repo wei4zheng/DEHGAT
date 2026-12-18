@@ -1,0 +1,23 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Datasets, caches, checkpoints and generated outputs (repository root only;
+# src/dehgat/data/ is source code and must stay tracked)
+/data/
+/outputs/
+/checkpoints/
+*.npz
+*.npy
+*.pt
+*.pth
+*.mat
+
+# OS / IDE files
+.DS_Store
+.vscode/
+.idea/

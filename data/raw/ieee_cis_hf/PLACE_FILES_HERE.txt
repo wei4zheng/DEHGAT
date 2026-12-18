@@ -1,7 +1,0 @@
-Expected file:
-
-fraud_features.parquet
-
-Download it with:
-
-python scripts/download_datasets.py --ieee-cis-hf

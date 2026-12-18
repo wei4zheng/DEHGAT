@@ -1,169 +1,143 @@
-# DEHGAT: A Dynamic Edge-Enhanced Heterogeneous Graph Attention Network for E-Payment Fraud Detection
+# DEHGAT: A Dynamic Edge-Enhanced Heterogeneous Graph Attention Network with Multi-granularity Semi-Supervised Learning for E-Payment Fraud Detection
 
-DEHGAT is a Python implementation of a dynamic edge-enhanced heterogeneous graph attention network
-for fraud transaction detection under strict historical visibility and limited labels.
+Code for training, evaluating and fusing **DEHGAT** on **IEEE-CIS** (strict chronological split), **YelpChi** and **Amazon**, and for every baseline, ablation, out-of-time window, significance test and efficiency measurement reported in the paper.
 
-The repository contains the code used for data preparation, training, evaluation, ablations and
-efficiency benchmarking. Everything below is about **how to install, prepare data and run** it.
-
-## 1. Repository layout
+## Repository layout
 
 ```text
-configs/                 Experiment settings (amazon / yelpchi / ieee_cis / ieee_cis_hf / smoke)
-scripts/                 Dataset, training, analysis, and plotting commands
-src/dehgat/data/         Dataset preparation and graph construction
-src/dehgat/models/       DEHGAT layers and tabular baselines
-src/dehgat/training/     Losses, EMA teacher, and training loop
-data/raw/                Local dataset files, excluded from version control
-data/processed/          Prepared arrays, splits, and graph statistics cache
-results/                 Metrics, predictions, and checkpoints
-tests/                   Lightweight checks for the core components
+DEHGAT/
+├── configs/
+│   ├── ieee_cis.yaml        # IEEE-CIS: strict-time dynamic graph, b = 12, +-10 input clipping, 12 x 300 steps
+│   ├── amazon.yaml          # Amazon static multi-relational graph (budget 50)
+│   └── yelpchi.yaml         # YelpChi static multi-relational graph (budget 50)
+├── src/
+│   ├── paths.py             # all data / output / checkpoint paths and the device choice (CUDA > MPS > CPU)
+│   ├── dehgat/              # config loader, metrics, EMA, dataset loaders (IEEE-CIS, YelpChi, Amazon)
+│   └── static_dehgat/       # DEHGAT model, graph builders and trainer (train_v42.py)
+└── scripts/                 # baselines, low-label sweep, ablations, fusion, windows, efficiency, tests, figures
 ```
 
-## 2. Environment
+## Environment
 
-Python 3.10 or later is recommended, with `torch>=2.1`.
+Tested with Python 3.11-3.13 and PyTorch 2.x on CPU, CUDA and Apple MPS.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-python -m pip install --upgrade pip
-pip install -e ".[baselines,parquet,dev]"
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt    # for an NVIDIA GPU install the CUDA build of torch first (pytorch.org)
 ```
 
-Apple-silicon users can set `device: mps` in the config; the time encoder falls back to float32
-phases on MPS. The command-line scripts add the local `src` directory automatically, so they can be
-inspected and run directly from a checkout.
+Every script picks CUDA if available, then MPS, then CPU; `train_v42.py` also accepts `--device`.
 
-## 3. Datasets
+## Data
 
-Raw dataset files are not committed to Git because they are large and have source-specific
-distribution terms. The downloader records file size, source, and SHA256 in
-`data/raw/download_manifest.json`.
-
-### Original IEEE-CIS competition files
-
-Use this path for the main 394-field protocol. A Kaggle account, accepted competition rules, and an
-API token are required.
-
-```bash
-pip install kaggle
-python scripts/download_datasets.py --ieee-cis
-python scripts/prepare_ieee_cis.py --config configs/ieee_cis.yaml
-```
-
-Expected files:
+The datasets are public but are not redistributed here.
 
 ```text
-data/raw/ieee_cis/train_transaction.csv
-data/raw/ieee_cis/train_identity.csv
+data/
+├── ieee_cis/
+│   ├── train_transaction.csv      # Kaggle competition "ieee-fraud-detection" (accept the rules to download)
+│   └── train_identity.csv
+├── ieee_cis_processed/            # created automatically by the first IEEE-CIS training run
+├── amazon/Amazon.mat              # DGL FraudAmazonDataset / CARE-GNN Amazon.mat
+└── yelpchi/YelpChi.mat            # DGL FraudYelpDataset / CARE-GNN YelpChi.mat
 ```
 
-### Public IEEE-CIS processed table
-
-A public processed Parquet table can be used when the competition files are unavailable.
+Paths can be redirected without editing code:
 
 ```bash
-python scripts/download_datasets.py --ieee-cis-hf
-python scripts/prepare_ieee_cis.py --config configs/ieee_cis_hf.yaml
+export DEHGAT_DATA_DIR=/path/to/data
+export DEHGAT_OUTPUT_DIR=/path/to/outputs          # default ./outputs
+export DEHGAT_CACHE_DIR=/path/to/outputs/cache     # default <DEHGAT_OUTPUT_DIR>/cache
+export DEHGAT_CKPT_DIR=/path/to/checkpoints        # default ./checkpoints
 ```
 
-The public table contains derived calendar and aggregate fields. The supplied configuration removes
-calendar fields, historical fraud-rate fields, and aggregate fields that are incompatible with strict
-historical visibility. This source is **not** interchangeable with the original 394-field competition
-table.
+## Reproduction pipeline
 
-### YelpChi and Amazon Fraud
+Run from the repository root, in this order. Every file a later step reads is written by an earlier step.
+
+### 1. Train the graph branch
 
 ```bash
-python scripts/download_datasets.py --yelpchi --amazon
+# IEEE-CIS, all training labels (also builds data/ieee_cis_processed on the first run)
+python src/static_dehgat/train_v42.py --config configs/ieee_cis.yaml --label-rate 1.0 --variants full
+#   -> checkpoints/ieee_cis/full/seed_0/best_teacher_v42.pt, checkpoints/ieee_cis/summary_v42.json
+
+# Input-clipping check of Section 4.7 (same model without the +-10 clipping, b = 12 and b = 50)
+python src/static_dehgat/train_v42.py --config configs/ieee_cis.yaml --label-rate 1.0 --variants full \
+    --feature-clip none --out checkpoints/ieee_cis_b12_noclip
+python src/static_dehgat/train_v42.py --config configs/ieee_cis.yaml --label-rate 1.0 --variants full \
+    --feature-clip none --history-candidates 50 --out checkpoints/ieee_cis_b50_noclip
+
+# YelpChi and Amazon, 10% visible training labels (full model and supervised-only variant)
+python src/static_dehgat/train_v42.py --config configs/yelpchi.yaml --label-rate 0.10
+python src/static_dehgat/train_v42.py --config configs/amazon.yaml  --label-rate 0.10
 ```
 
-Expected files:
-
-```text
-data/raw/yelpchi/YelpChi.mat
-data/raw/amazon/Amazon.mat
-```
-
-The downloader tries SplitGNN, CARE-GNN, and DGL data mirrors in sequence.
-
-## 4. Data preparation protocol
-
-The IEEE-CIS preparation command:
-
-- merges transaction and identity records by `TransactionID` for the original CSV source;
-- applies configured aliases and removes unsafe engineered fields for the public Parquet source;
-- uses a stable sort by `TransactionDT` and `TransactionID`;
-- applies a 60%/20%/20% consecutive split;
-- fits imputation, scaling, and frequency encoding on the training period only;
-- creates card, address, email, device, and product proxy groups;
-- writes split fraud counts, proxy counts, relation counts, and time-span statistics to `metadata.json`.
-
-YelpChi and Amazon are read directly from the `.mat` files; their relation matrices
-(`net_rur` / `net_rsr` / `net_rtr` and `net_upu` / `net_usu` / `net_uvu`) are used as given, and the
-60%/20%/20% stratified split is drawn from `dataset.train_ratio` / `validation_ratio` / `test_ratio`.
-
-## 5. Main training command
+### 2. IEEE-CIS candidate caches, exported scores and data statistics
 
 ```bash
-python scripts/train.py --config configs/ieee_cis.yaml --label-rate 0.10 --seed 0
+python scripts/precompute_ieee_candidate_cache.py            # b = 12 (main model, baselines, low-label runs)
+python scripts/precompute_ieee_candidate_cache.py --b 50     # only for the b = 50 clipping check
+
+python scripts/export_ieee_dehgat_scores.py --tag b12c10     # full validation / test scores of the main model
+python scripts/export_ieee_dehgat_scores.py --tag b12_noclip
+python scripts/export_ieee_dehgat_scores.py --tag b50_noclip
+
+python scripts/compute_data_graph_stats.py                   # Tables 3-5, test-window boundaries
 ```
 
-Public-table example:
+### 3. Baselines, low-label sweep and ablations
 
 ```bash
-python scripts/train.py --config configs/ieee_cis_hf.yaml --label-rate 0.10 --seed 0
+python scripts/run_ieee_tabular_baselines.py                 # LR, RF, LightGBM, XGBoost (100%)
+python scripts/run_ieee_graph_baselines.py                   # GraphSAGE, GAT, R-GCN, HGT, TGN (100%)
+python scripts/run_ieee_lowlabel_and_ablations.py            # 1/5/10/20%: LightGBM, XGBoost, HGT, TGN, DEHGAT;
+                                                             # 10% ablations; 100% static-graph control
+#   parts can be run separately, e.g. --parts tabular graph
+python scripts/run_ieee_100pct_wo_rel.py                     # 100% w/o relation types
+
+python scripts/run_static_graph_baselines.py                 # YelpChi / Amazon: GCN, GAT, GraphSAGE, R-GCN, HGT, PC-GNN
+python scripts/run_static_tabular_baselines.py               # YelpChi / Amazon: LR, MLP, RF, GBDT, GBDT + first-order graph statistics
 ```
 
-Graph-review examples:
+### 4. Fusion, windows, significance tests, efficiency and figures
 
 ```bash
-python scripts/train.py --config configs/yelpchi.yaml --label-rate 0.10 --seed 0
-python scripts/train.py --config configs/amazon.yaml --label-rate 0.10 --seed 0
+python scripts/eval_gbdt_dehgat_fusion.py                    # LightGBM/XGBoost + DEHGAT and LightGBM + HGT/TGN, all label ratios
+python scripts/eval_fusion_ablations_and_windows.py          # fused ablations, input-clipping check, EMA, four test windows
+python scripts/eval_static_gbdt_dehgat_fusion.py             # YelpChi / Amazon fusion
+python scripts/benchmark_ieee_efficiency.py                  # latency, throughput, memory, prefix scaling
+python scripts/evaluate_saved_results.py                     # consistency checks and summary tables
+python scripts/eval_and_plot_bootstrap_fig7.py               # paired bootstrap + Holm tests
+python scripts/generate_paper_figures.py                     # quick-look plots of the same numbers
 ```
 
-Each run writes `best_teacher.pt`, `training_history.json`, `validation_metrics.json`,
-`test_metrics.json`, `run_summary.json`, and the two prediction archives under
-`<output_dir>/seed_<seed>/`.
+The figures in the paper were drawn in Microsoft Visio from the numbers these scripts write; the matplotlib plots are only for checking the data.
 
-## 6. Experiment commands
+## Paper tables and the scripts that produce them
 
-```bash
-# label-rate sweep (uses training.seeds)
-python scripts/run_label_rates.py --config configs/amazon.yaml
+| Paper | Script(s) | Output under `outputs/` |
+|---|---|---|
+| Tables 3-5 (data, graph, label budgets) | `compute_data_graph_stats.py` | `data_graph_stats.json` |
+| Table 6 (IEEE-CIS, all labels) | `run_ieee_tabular_baselines.py`, `run_ieee_graph_baselines.py`, `train_v42.py`, `export_ieee_dehgat_scores.py`, `eval_gbdt_dehgat_fusion.py` | `ieee_tabular_baselines/`, `ieee_graph_baselines/`, `ieee_dehgat_scores/`, `gbdt_dehgat_fusion_full_verified.json` |
+| Table 7, Figure 5 (label ratios) | `run_ieee_lowlabel_and_ablations.py`, `eval_gbdt_dehgat_fusion.py` | `ieee_lowlabel_ablations/`, `gbdt_dehgat_fusion_full_verified.json` |
+| Table 8 (LightGBM + HGT / TGN at every ratio) | `run_ieee_lowlabel_and_ablations.py --parts tabular graph`, `eval_gbdt_dehgat_fusion.py` | `gbdt_dehgat_fusion_full_verified.json` |
+| Table 9 (ablations) | `run_ieee_lowlabel_and_ablations.py`, `run_ieee_100pct_wo_rel.py`, `eval_fusion_ablations_and_windows.py` | `ieee_lowlabel_ablations/`, `fusion_ablations_7_11a_verified.json` |
+| Table 10, Figure 6 (four test windows) | `eval_fusion_ablations_and_windows.py` | `fusion_ablations_7_11a_verified.json` |
+| Table 11 (efficiency) | `benchmark_ieee_efficiency.py` | `ieee_efficiency_benchmark.json` |
+| Table 12 (YelpChi, Amazon) | `train_v42.py`, `run_static_graph_baselines.py`, `run_static_tabular_baselines.py`, `eval_static_gbdt_dehgat_fusion.py` | `static_graph_baselines/`, `static_tabular_baselines/`, `static_fusion_verified.json` |
+| Tables 13(a)-(b) (confusion matrices, pseudo labels) | `evaluate_saved_results.py`, `train_v42.py` summaries | `verified_eval_tables.json` |
+| Bootstrap and Holm tests | `eval_and_plot_bootstrap_fig7.py`, `eval_gbdt_dehgat_fusion.py` | `bootstrap_*.json`, fusion JSON |
 
-# ablations: full / no_node_ssl / no_subgraph_ssl / no_vicreg / supervised_only / budget_10
-python scripts/run_ablation.py --config configs/amazon.yaml
+## Protocol notes
 
-# table-only baselines on the same split and the same visible-label mask
-python scripts/run_baselines.py --config configs/amazon.yaml
+- **No leakage.** IEEE-CIS is split 60/20/20 at timestamp-group boundaries (`max(t_train) < min(t_val)`, `max(t_val) < min(t_test)`). Scalers, proxy statistics, fusion weights and F1 thresholds are fitted on training or validation data only and frozen before the test set is scored. Each transaction is scored with the history strictly before its timestamp.
+- **Fusion.** `p = sigmoid((1 - alpha) * logit(p_tree) + alpha * logit(p_graph))`, `alpha` in `{0, 0.01, ..., 1}` chosen by validation AUPRC.
+- **Hardware and seeds.** The paper reports seed 0 on an Apple M4 Pro (PyTorch MPS). Tree models are deterministic and reproduce exactly. Graph models are not bit-for-bit reproducible across devices; on an NVIDIA GPU the low-label HGT and TGN baselines moved by up to 0.03 AUPRC and their LightGBM fusions by about 0.005. The scripts print such differences instead of stopping. See `docs/REPRODUCTION_CHECK.md`.
+- **Added for this release.** `export_ieee_dehgat_scores.py`, `run_static_tabular_baselines.py`, the low-label LightGBM + HGT / TGN fusion pairs and the `--parts` option were added when the code was prepared for publication; the earlier experiment folders held their outputs but not these scripts.
+- **Time encoding.** With the window `W = 1` second used in the experiments, the sinusoidal time encoding is effectively constant over the 30-day history, so removing it does not change the scores (Table 9). The paper states this.
 
-# efficiency (sampling vs inference vs end-to-end)
-python scripts/benchmark_efficiency.py --config configs/ieee_cis.yaml --batch-size 1
+## License
 
-# figures from a saved prediction archive
-python scripts/make_figures.py --predictions results/amazon/seed_0/test_predictions.npz
-```
-
-Each run writes prediction probabilities and labels before aggregate metrics are calculated.
-Classification thresholds are selected on the validation period and frozen for test evaluation.
-
-## 7. Software checks
-
-```bash
-pytest
-python scripts/train.py --config configs/smoke.yaml
-```
-
-The included `results/smoke` directory comes from a small synthetic dataset. It is a software check,
-not a scientific result for IEEE-CIS, YelpChi, or Amazon.
-
-## 8. Documentation
-
-- `docs/DATASET_MANIFEST.md` lists source routes and expected files.
-- `docs/MODEL_SPECIFICATION.md` records equations and the main parameter values.
-- `docs/EXPERIMENT_PROTOCOL.md` explains split, masking, and evaluation rules.
-- `docs/RESULTS_GUIDE.md` describes generated files and experiment families.
-- `docs/DATA_AVAILABILITY.md` provides a data availability statement.
-- `docs/SMOKE_RESULTS.md` records the synthetic smoke run.
+MIT (see `LICENSE`).

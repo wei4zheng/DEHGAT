@@ -1,35 +1,27 @@
-# DEHGAT-v2 · Amazon（静态多关系图，10% 可见标签）
-# 与官方 configs/amazon.yaml 的差别：模型段换成 v2（代理五维特征 + 两视图同预算 +
-# 类控一致性 + 目标条件读出），训练段换成 v2 的步预算与优化器分组；dataset 段一字未改。
-seed: 717
-device: auto
-output_dir: results/amazon
+# DEHGAT configuration for Amazon (static multi-relational review fraud graph).
+method_version: DEHGAT
+method_variant: fixed_threshold_main
 
 dataset:
   name: amazon
-  raw_path: data/raw/amazon/Amazon.mat
+  raw_path: data/amazon/Amazon.mat
   train_ratio: 0.60
   validation_ratio: 0.20
   test_ratio: 0.20
   label_rates: [0.01, 0.05, 0.10, 0.20, 1.00]
   relations: [net_upu, net_usu, net_uvu]
-  node_type: user
   unlabeled_prefix: 3305
   temporal: false
-  fanout_per_relation: 12
-  ego_hops: 2
 
 graph:
-  history_candidates: 50          # b：每个（中心, 字段）最多进图的历史数，两视图共用
+  history_candidates: 50
   hidden_dim: 64
   layers: 2
   heads: 4
   time_frequencies: 16
-  relation_dim: 32                # d_a
-  subgraph_dim: 32                # d_s
+  relation_dim: 32
+  subgraph_dim: 32
   subgraph_hidden: 128
-  standardize: true               # 训练段统计量标准化 + 缺失指示（仅静态集）
-  center_skip: false
 
 views:
   weak:
@@ -46,15 +38,16 @@ loss:
   covariance_weight: 1.0
   variance_target: 1.0
   variance_eps: 0.0001
-  pseudo_positive_threshold: 0.95   # tau；负类用 1-tau
-  node_min_count: 8                 # n_min：类控分母下界
+  pseudo_hard_label_threshold: 0.5
+  pseudo_positive_threshold: 0.95
+  pseudo_negative_score_upper_bound: 0.05
+  node_min_count: 8
   pseudo_positive_weight: 1.0
   pseudo_negative_weight: 0.25
 
 training:
   labeled_centers_per_step: 64
   unlabeled_centers_per_step: 192
-  supervised_batch_size: 256
   epochs: 30
   warmup_epochs: 5
   ramp_epochs: 5
@@ -67,14 +60,3 @@ training:
   gradient_clip: 5.0
   patience: 12
   eval_batch_size: 256
-  eval_fraction: 1.0
-  test_fraction: 1.0
-  seeds: [0]
-
-model:
-  edge_attr_dim: 3
-
-metrics:
-  primary: auprc
-  threshold_metric: fraud_f1
-  calibration_bins: 15
