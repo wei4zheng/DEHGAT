@@ -1,38 +1,27 @@
-# Reproduction check on a CUDA GPU
+# Reproduction notes
 
-The paper's results were produced on an Apple M4 Pro (PyTorch MPS backend), seed 0. Before release, the pipeline was rerun from this repository on a different machine (NVIDIA RTX 5060 Ti, CUDA, PyTorch 2.11, LightGBM 4.7, XGBoost 3.4, scikit-learn 1.9) with the official Kaggle IEEE-CIS files and the CARE-GNN copies of YelpChi and Amazon. All values are test-set AUPRC.
+## Results of the revised paper (seeds 0-4)
 
-## Deterministic models: reproduced exactly
+All accuracy results of the revised paper (Tables 5-10, 12 and 13, Figures 5 and 6, and Appendix Table A.2) were produced from this repository on one NVIDIA RTX 5060 Ti (PyTorch with CUDA, LightGBM 4.7, XGBoost 3.4, scikit-learn 1.9) with the official Kaggle IEEE-CIS files and the DGL copies of YelpChi and Amazon, following step 5 of the README. The latency measurements of Table 11 were made on an Apple M4 Pro.
 
-| Model | Setting | Paper | Rerun |
-|---|---|---:|---:|
-| LightGBM | IEEE-CIS, 100% | 0.4974 | 0.4974 |
-| LightGBM | IEEE-CIS, 1% / 5% / 10% / 20% | 0.3385 / 0.4161 / 0.4472 / 0.4604 | 0.3385 / 0.4161 / 0.4472 / 0.4604 |
-| HistGBDT | YelpChi / Amazon, 10% | 0.6308 / 0.8798 | 0.6308 / 0.8798 |
-| GBDT + first-order graph statistics | Amazon, 10% | 0.8996 | 0.8996 |
+The aggregated results behind every table and figure are in `results/`:
 
-The data split is identical: 11,988 / 4,611 / 4,064 frauds in the training, validation and test periods.
+| File | Contents |
+|---|---|
+| `results/ieee_multiseed/summary.json`, `summary.md` | IEEE-CIS: per-seed and mean metrics of every system at 1%, 5%, 10%, 20% and 100% visible training labels; paired stratified bootstrap (B = 1,000) of every comparison; fixed-weight and 1,000-label fusion; ablations at 1%, 10% and 100% |
+| `results/ieee_multiseed/paper_tables.json`, `paper_tables.md` | IEEE-CIS: out-of-time segments S1-S4, confusion matrices of seed 0, EMA teacher and student AUPRC, pseudo-label statistics |
+| `results/static/` | YelpChi and Amazon, 10% visible training labels: training records of DEHGAT-Graph, tabular and graph baselines, and the fusion results of seeds 0-4 |
 
-## Models that depend on the hardware or library version
+`python scripts/eval_ieee_multiseed.py` and `python scripts/eval_ieee_paper_tables.py` rebuild the IEEE-CIS files from the per-seed scores, and `python scripts/eval_static_gbdt_dehgat_fusion.py --seeds 0 1 2 3 4` rebuilds the static fusion files. Per-transaction scores, candidate caches and checkpoints are not included because they are derived from the Kaggle and DGL data; the scripts regenerate them.
 
-| Model | Setting | Paper (MPS) | Rerun (CUDA) |
-|---|---|---:|---:|
-| XGBoost | IEEE-CIS, 1% / 5% / 10% / 20% | 0.3400 / 0.4138 / 0.4304 / 0.4507 | 0.3398 / 0.4097 / 0.4357 / 0.4495 |
-| HGT | IEEE-CIS, 1% / 5% / 10% / 20% | 0.2676 / 0.3297 / 0.3778 / 0.3600 | 0.2664 / 0.3386 / 0.3589 / 0.3721 |
-| TGN | IEEE-CIS, 1% / 5% / 10% / 20% | 0.2989 / 0.3586 / 0.3584 / 0.3360 | 0.2991 / 0.3525 / 0.3573 / 0.3649 |
-| LightGBM + HGT | IEEE-CIS, 1% / 5% / 10% / 20% | 0.3572 / 0.4178 / 0.4544 / 0.4640 | 0.3583 / 0.4225 / 0.4523 / 0.4652 |
-| LightGBM + TGN | IEEE-CIS, 1% / 5% / 10% / 20% | 0.3708 / 0.4259 / 0.4536 / 0.4622 | 0.3722 / 0.4233 / 0.4504 / 0.4634 |
-| DEHGAT-Graph / DEHGAT | IEEE-CIS, 100% | 0.4056 / 0.5009 | 0.394 / 0.500 |
+Tree models are deterministic and reproduce exactly. Graph models can differ slightly across devices and library versions because of floating-point accumulation order.
 
-Graph models trained with different floating-point kernels follow different optimization paths, so single graph models at low label ratios can move by a few hundredths of AUPRC. After validation-tuned fusion with LightGBM the differences shrink to about 0.005.
+## Earlier single-seed check (commit 6b0847e)
 
-## Rows produced by this release
+The first release of this repository was checked against the single-seed (seed 0) results of the earlier manuscript, which were produced on an Apple M4 Pro (PyTorch MPS). Rerun on the RTX 5060 Ti:
 
-The 12-12 experiment folders held the Logistic Regression, MLP and Random Forest results on YelpChi and Amazon, and the YelpChi value of the GBDT + first-order graph statistics, but not the exact settings behind them. `scripts/run_static_tabular_baselines.py` fixes those settings, and the paper reports the values it prints:
+- LightGBM on IEEE-CIS (0.4974 at 100%; 0.3385 / 0.4161 / 0.4472 / 0.4604 at 1% / 5% / 10% / 20%), HistGBDT on YelpChi and Amazon (0.6308 / 0.8798) and the GBDT with first-order graph statistics on Amazon (0.8996) reproduced exactly, with the same split (11,988 / 4,611 / 4,064 frauds in the training, validation and test periods).
+- Low-label HGT and TGN moved by up to 0.03 AUPRC between MPS and CUDA, and by about 0.005 after fusion with LightGBM.
+- DEHGAT-Graph on IEEE-CIS at 1% labels reproduced its MPS value (0.2776).
 
-| Model | YelpChi AUPRC / AUROC / Fraud F1 | Amazon AUPRC / AUROC / Fraud F1 |
-|---|---|---|
-| LR | 0.3538 / 0.7512 / 0.4103 | 0.8636 / 0.9677 / 0.8014 |
-| MLP | 0.3588 / 0.7288 / 0.3749 | 0.8119 / 0.9410 / 0.7299 |
-| RF | 0.5975 / 0.8596 / 0.5572 | 0.8403 / 0.9616 / 0.7227 |
-| GBDT + first-order graph statistics | 0.7306 / 0.9213 / 0.6657 | 0.8996 / 0.9606 / 0.8333 |
+The revised paper no longer uses these single-seed values; all of its accuracy results come from the five-seed runs above.

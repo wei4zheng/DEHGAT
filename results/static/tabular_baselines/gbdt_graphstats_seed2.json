@@ -1,0 +1,24 @@
+{
+  "yelpchi": {
+    "base": 0.6413957138030384,
+    "base+graphstats": 0.7213347791088075,
+    "base+graphstats_auroc": 0.9215382503032106,
+    "n_features": 131,
+    "relations": [
+      "net_rur",
+      "net_rsr",
+      "net_rtr"
+    ]
+  },
+  "amazon": {
+    "base": 0.8953251512151269,
+    "base+graphstats": 0.9030747550701018,
+    "base+graphstats_auroc": 0.9715902002370407,
+    "n_features": 103,
+    "relations": [
+      "net_upu",
+      "net_usu",
+      "net_uvu"
+    ]
+  }
+}
